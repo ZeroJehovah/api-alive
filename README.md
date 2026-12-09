@@ -1,6 +1,6 @@
 # api-alive
 
-`api-alive` 是一个部署在 VPS 上的模型测活 Web 服务。Codex 分组直接复放真实 `codex-tui` 的 Responses HTTP 请求，Claude 分组直接复放真实 Claude Code 的 Messages HTTP 请求，并行探测一个或多个配置模型的可用性。
+`api-alive` 是一个部署在 VPS 上的模型测活 Web 服务。Codex 分组按真实 `codex-tui` 的 Responses 请求形态发送测活专用请求，Claude 分组按真实 Claude Code 的 Messages 请求形态发送测活专用请求，并行探测一个或多个配置模型的可用性。
 
 当前目标部署环境是 ARM CPU 的 Ubuntu 24 VPS。两组测活都只需要可读取的本机登录凭据；`codex` 和 `claude` 命令仅用于刷新 User-Agent 中的版本缓存。
 
