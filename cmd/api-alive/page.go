@@ -387,6 +387,7 @@ const indexHTML = `<!doctype html>
     }
     .pill.ok { color: var(--ok); border-color: rgba(6, 118, 71, .25); background: rgba(6, 118, 71, .08); }
     .pill.bad { color: var(--danger); border-color: rgba(180, 35, 24, .24); background: rgba(180, 35, 24, .08); }
+    .pill.warn { color: #b45309; border-color: rgba(180, 83, 9, .28); background: rgba(180, 83, 9, .08); }
     .pill.run { color: #1d4ed8; border-color: rgba(37, 99, 235, .28); background: rgba(37, 99, 235, .08); }
     .pill.run .live-dot {
       width: 7px;
@@ -474,6 +475,7 @@ const indexHTML = `<!doctype html>
     .log-attempt-col { width: 72px; }
     .log-seconds-col { width: 80px; }
     .log-error-col { width: auto; }
+    .log-action-col { width: 74px; }
     .log-empty {
       padding: 22px 12px;
       text-align: center;
@@ -485,9 +487,13 @@ const indexHTML = `<!doctype html>
     }
     .log-entry.ok { background: rgba(6, 118, 71, .045); }
     .log-entry.bad { background: rgba(180, 35, 24, .045); }
+    .log-entry.warn { background: rgba(180, 83, 9, .06); }
     .log-status { font-weight: 700; }
     .log-model { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text); }
     .log-error { color: var(--danger); }
+    .log-error.warn, .log-status.warn { color: #b45309; }
+    .log-action { overflow: visible; }
+    .log-retry { min-height: 22px; padding: 2px 8px; font-size: 11px; }
     .log-time { color: var(--muted); white-space: nowrap; }
     @media (max-width: 860px) {
       .app { padding: 16px; }
@@ -590,8 +596,9 @@ const indexHTML = `<!doctype html>
               <col class="log-attempt-col">
               <col class="log-seconds-col">
               <col class="log-error-col">
+              <col class="log-action-col">
             </colgroup>
-            <thead><tr><th>Time</th><th>Status</th><th>Model</th><th>Try</th><th>Seconds</th><th>Error</th></tr></thead>
+            <thead><tr><th>Time</th><th>Status</th><th>Model</th><th>Try</th><th>Seconds</th><th>Error</th><th class="log-action"></th></tr></thead>
             <tbody id="logList"></tbody>
           </table>
         </div>
@@ -990,27 +997,57 @@ const indexHTML = `<!doctype html>
       const models = [...state.runningModels];
       host.innerHTML = models.map(model => '<span class="running-model" title="' + escapeText(model) + '"><span class="live-dot"></span><span>' + escapeText(model) + '</span></span>').join('');
     }
+    function isWarningResult(res) {
+      return res?.success === false && res?.warning === true;
+    }
+    function logDetailTitle(res) {
+      const lines = [
+        'Prompt: ' + (res.prompt || '(none)'),
+        'Expected: ' + (res.expected || '(none)'),
+        'Response: ' + (res.output || '(empty response)'),
+      ];
+      if (res.success === false) lines.push('Error: ' + (res.error || 'unknown error'));
+      return lines.join('\n');
+    }
+    function canRetryLogEntry(entry, latest) {
+      const res = entry?.result || entry;
+      if (!isWarningResult(res) || !res.model) return false;
+      if (state.editing || state.runningModels.has(res.model)) return false;
+      if (latest.get(res.model) !== entry) return false;
+      return (state.config?.models || []).includes(res.model);
+    }
     function renderLog() {
       const host = $('logList');
       if (!state.logEntries.length) {
-        host.innerHTML = '<tr><td class="log-empty" colspan="6">Ready.</td></tr>';
+        host.innerHTML = '<tr><td class="log-empty" colspan="7">Ready.</td></tr>';
         return;
       }
+      const latest = new Map();
+      state.logEntries.forEach(entry => {
+        const model = (entry.result || entry)?.model;
+        if (model && !latest.has(model)) latest.set(model, entry);
+      });
       host.innerHTML = state.logEntries.map(entry => {
         const res = entry.result || entry;
-        const status = res.success ? 'success' : (isCanceledResult(res) ? 'canceled' : 'failed');
-        const cls = res.success ? 'ok' : 'bad';
-        const icon = res.success ? '✅' : '❌';
+        const warning = isWarningResult(res);
+        const status = res.success ? 'success' : (isCanceledResult(res) ? 'canceled' : (warning ? 'warning' : 'failed'));
+        const cls = res.success ? 'ok' : (warning ? 'warn' : 'bad');
+        const icon = res.success ? '✅' : (warning ? '⚠️' : '❌');
         const seconds = Math.round((res.duration_ms || 0) / 1000);
         const time = displayDateTime(entry.time);
         const errorText = res.success ? '' : (res.error || 'unknown error');
-        return '<tr class="log-entry ' + cls + '">' +
+        const detail = warning ? ' title="' + escapeText(logDetailTitle(res)) + '"' : '';
+        const retry = canRetryLogEntry(entry, latest)
+          ? '<button type="button" class="secondary log-retry" data-retry-log="' + escapeText(res.model) + '" title="Retry this model once">Retry</button>'
+          : '';
+        return '<tr class="log-entry ' + cls + '"' + detail + '>' +
           '<td class="log-time">' + escapeText(time) + '</td>' +
-          '<td class="log-status">' + icon + ' ' + status + '</td>' +
+          '<td class="log-status' + (warning ? ' warn' : '') + '">' + icon + ' ' + status + '</td>' +
           '<td class="log-model">' + escapeText(res.model) + '</td>' +
           '<td>' + escapeText(displayAttemptProgress(entry)) + '</td>' +
           '<td>' + escapeText(seconds) + '</td>' +
-          '<td class="log-error" title="' + escapeText(errorText) + '">' + escapeText(errorText) + '</td></tr>';
+          '<td class="log-error' + (warning ? ' warn' : '') + '" title="' + escapeText(errorText) + '">' + escapeText(errorText) + '</td>' +
+          '<td class="log-action">' + retry + '</td></tr>';
       }).join('');
     }
     function updateSelectedCount() {
@@ -1062,6 +1099,7 @@ const indexHTML = `<!doctype html>
       if (state.runningModels.has(model) && !terminalResultAvailable(model, res)) return '<span class="pill run"><span class="live-dot"></span>Running</span>';
       if (!res) return '<span class="pill">Idle</span>';
       if (res.success) return '<span class="pill ok">Success (' + escapeText(displaySeconds(res.duration_ms)) + 's)</span>';
+      if (isWarningResult(res)) return '<span class="pill warn">Warning</span>';
       return '<span class="pill bad">' + (isCanceledResult(res) ? 'Canceled' : 'Failed') + '</span>';
     }
     function isCanceledResult(res) {
@@ -2016,6 +2054,7 @@ const indexHTML = `<!doctype html>
       state.runningModels = new Set(runningModels);
       state.results = nextResults;
       renderRunningModels();
+      renderLog();
       renderModels();
       updateFavicon();
       return actionID;
@@ -2297,6 +2336,26 @@ const indexHTML = `<!doctype html>
         throw err;
       }
     }
+    async function retryProbe(model) {
+      model = String(model || '').trim();
+      if (!model || state.editing) return;
+      const previous = snapshotClientState();
+      const actionID = optimisticStartProbe([model], { [model]: 1 });
+      setMessage('Retrying ' + model + '...');
+      schedulePoll();
+      try {
+        const data = await request('/api/probe/retry', { method: 'POST', body: JSON.stringify({ model }) });
+        settleOptimisticEntries(state.optimisticStarts, [model], actionID);
+        acceptServerTask(data.task);
+        setMessage('Retry started for ' + model + '.');
+        schedulePoll();
+      } catch (err) {
+        settleOptimisticEntries(state.optimisticStarts, [model], actionID);
+        restoreClientState(previous);
+        await pollState().catch(refreshErr => setMessage(refreshErr.message));
+        throw err;
+      }
+    }
     async function stopProbe(models) {
       models = Array.isArray(models) ? models : [models];
       models = orderedModelNames([...new Set(models)]).filter(model => state.runningModels.has(model));
@@ -2357,6 +2416,13 @@ const indexHTML = `<!doctype html>
     $('stopAllBtn').addEventListener('click', () => stopAllProbes().catch(err => setMessage(err.message)));
     $('editModelsBtn').addEventListener('click', () => toggleModelEdit().catch(err => setMessage(err.message)));
     $('cancelEditBtn').addEventListener('click', () => cancelModelEdit());
+    $('logList').addEventListener('click', event => {
+      const btn = event.target.closest('[data-retry-log]');
+      if (!btn) return;
+      event.preventDefault();
+      event.stopPropagation();
+      retryProbe(btn.dataset.retryLog).catch(err => setMessage(err.message));
+    });
     document.addEventListener('visibilitychange', handlePageAttentionChange);
     window.addEventListener('focus', handlePageAttentionChange);
     window.addEventListener('blur', handlePageAttentionChange);

@@ -15,6 +15,7 @@ import (
 type Result struct {
 	Model          string        `json:"model"`
 	Success        bool          `json:"success"`
+	Warning        bool          `json:"warning,omitempty"`
 	Attempts       int           `json:"attempts"`
 	ExitCode       *int          `json:"exit_code,omitempty"`
 	Error          string        `json:"error,omitempty"`
@@ -203,7 +204,10 @@ func (r Runner) runAttempt(parent context.Context, model string, prompt PromptCa
 		if outputContainsExpected(res.Output, prompt.Expected) {
 			res.Success = true
 		} else {
+			// A missing expected output is still a failed probe, but it is
+			// reported as a warning because the upstream call itself succeeded.
 			res.Success = false
+			res.Warning = true
 			res.Error = fmt.Sprintf("expected output %q not found", prompt.Expected)
 		}
 	}

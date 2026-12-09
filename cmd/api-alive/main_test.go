@@ -25,8 +25,23 @@ func TestIndexHTMLContainsModelOrderAndStandaloneLogPanel(t *testing.T) {
 		`text-overflow: ellipsis`,
 		`.log-status-col { width: 112px; }`,
 		`.log-model-col { width: 30ch; }`,
-		`<td class="log-error" title="' + escapeText(errorText) + '">`,
-		`<th>Time</th><th>Status</th><th>Model</th><th>Try</th><th>Seconds</th><th>Error</th>`,
+		`<td class="log-error' + (warning ? ' warn' : '') + '" title="' + escapeText(errorText) + '">`,
+		`<th>Time</th><th>Status</th><th>Model</th><th>Try</th><th>Seconds</th><th>Error</th><th class="log-action"></th>`,
+		`<col class="log-action-col">`,
+		`function isWarningResult`,
+		`res?.success === false && res?.warning === true`,
+		`function logDetailTitle`,
+		`'Prompt: ' + (res.prompt || '(none)')`,
+		`'Response: ' + (res.output || '(empty response)')`,
+		`function canRetryLogEntry`,
+		`if (latest.get(res.model) !== entry) return false;`,
+		`data-retry-log="' + escapeText(res.model) + '"`,
+		`/api/probe/retry`,
+		`async function retryProbe`,
+		`<td class="log-status' + (warning ? ' warn' : '') + '">`,
+		`.log-entry.warn { background: rgba(180, 83, 9, .06); }`,
+		`.pill.warn {`,
+		`if (isWarningResult(res)) return '<span class="pill warn">Warning</span>';`,
 		`function displayDateTime`,
 		`displayDateTime(res.updated_at)`,
 		`<th class="result-time">Result time</th>`,
@@ -39,7 +54,7 @@ func TestIndexHTMLContainsModelOrderAndStandaloneLogPanel(t *testing.T) {
 		`new EventSource('/api/events?token='`,
 		`id="accessToken"`,
 		`Success (' + escapeText(displaySeconds(res.duration_ms)) + 's)`,
-		`const status = res.success ? 'success' : (isCanceledResult(res) ? 'canceled' : 'failed');`,
+		`const status = res.success ? 'success' : (isCanceledResult(res) ? 'canceled' : (warning ? 'warning' : 'failed'));`,
 		`return '<span class="pill bad">' + (isCanceledResult(res) ? 'Canceled' : 'Failed') + '</span>';`,
 		`function isCanceledResult`,
 		`idlePollMS = 60000`,
@@ -1158,6 +1173,160 @@ func TestProbeEndpointAllowsDistinctConcurrentRequestsRejectsDuplicateAndStops(t
 	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/probe/results/clear", strings.NewReader(`{}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("clear results status = %d, body = %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRetryProbeStartsSingleAttemptWithoutRewritingConfig(t *testing.T) {
+	dir := t.TempDir()
+	codexHome := filepath.Join(dir, "codex-home")
+	if err := os.MkdirAll(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	authPath := filepath.Join(codexHome, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"OPENAI_API_KEY":"test-key"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "installation_id"), []byte("test-installation"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("CODEX_AUTH_FILE", authPath)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(5 * time.Second):
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+	configPath := filepath.Join(dir, "config.json")
+	cfg := alive.DefaultConfig()
+	cfg.Models = []string{"model-a"}
+	cfg.ModelLoopCounts = map[string]int{"model-a": 5}
+	cfg.BaseURL = upstream.URL
+	if err := alive.SaveConfig(configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv := newServer(configPath)
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/probe/retry", strings.NewReader(`{"model":"model-a"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry status = %d, body = %q", rec.Code, rec.Body.String())
+	}
+	var resp probeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if got := resp.Task.LoopCounts["model-a"]; got != 1 {
+		t.Fatalf("retry loop count = %d, want 1", got)
+	}
+	if !resp.Task.Running || len(resp.Task.RunningModels) != 1 || resp.Task.RunningModels[0] != "model-a" {
+		t.Fatalf("retry task = %#v, want a running model-a run", resp.Task)
+	}
+	if got := resultByModel(resp.Task.Results, "model-a").Attempts; got != 1 {
+		t.Fatalf("retry attempts = %d, want 1", got)
+	}
+	saved, err := alive.LoadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := saved.ModelLoopCounts["model-a"]; got != 5 {
+		t.Fatalf("stored loop count = %d, want 5 unchanged by retry", got)
+	}
+	rec = httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/probe/retry", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty retry status = %d, want 400; body = %q", rec.Code, rec.Body.String())
+	}
+	srv.tasks.stopModels([]string{"model-a"})
+}
+
+func TestProbeTaskKeepsWarningFlagOnExpectedOutputMismatch(t *testing.T) {
+	store := &taskStore{instanceID: "test"}
+	task, runs, err := store.start([]string{"model-a"}, map[string]int{"model-a": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := alive.Result{Model: "model-a", Attempts: 1, Success: false, Warning: true, Error: `expected output "OK" not found`, Prompt: "Say OK.", Output: "NO"}
+	if !store.applyEvent(task.ID, runIDByModel(t, runs, "model-a"), alive.Event{Type: alive.EventAttempt, Result: res}) {
+		t.Fatal("attempt event was rejected")
+	}
+	snap := store.snapshot()
+	if len(snap.Logs) != 1 {
+		t.Fatalf("logs = %#v, want one entry", snap.Logs)
+	}
+	entry := snap.Logs[0]
+	if !entry.Result.Warning {
+		t.Fatalf("log entry lost warning flag: %#v", entry.Result)
+	}
+	if entry.Result.Prompt != "Say OK." || entry.Result.Output != "NO" {
+		t.Fatalf("log entry lost prompt/output for review: %#v", entry.Result)
+	}
+	body, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"warning":true`) {
+		t.Fatalf("log entry JSON missing warning flag: %s", body)
+	}
+}
+
+func TestProbeWarningFromMismatchedOutputIsLoggedWithPromptAndResponse(t *testing.T) {
+	dir := t.TempDir()
+	codexHome := filepath.Join(dir, "codex-home")
+	if err := os.MkdirAll(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	authPath := filepath.Join(codexHome, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"OPENAI_API_KEY":"test-key"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "installation_id"), []byte("test-installation"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("CODEX_AUTH_FILE", authPath)
+	const response = "ZZZ-not-the-expected-output"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"" + response + "\"}]}]}}\n\n"))
+	}))
+	defer upstream.Close()
+	configPath := filepath.Join(dir, "config.json")
+	cfg := alive.DefaultConfig()
+	cfg.Models = []string{"model-a"}
+	cfg.ModelLoopCounts = map[string]int{"model-a": 1}
+	cfg.BaseURL = upstream.URL
+	cfg.TimeoutSeconds = 5
+	cfg.BatchMinIntervalSeconds = 0
+	if err := alive.SaveConfig(configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv := newServer(configPath)
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/probe", strings.NewReader(`{"models":["model-a"],"model_loop_counts":{"model-a":1}}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe status = %d, body = %q", rec.Code, rec.Body.String())
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		snap := srv.tasks.snapshot()
+		if !snap.Running && len(snap.Logs) > 0 {
+			entry := snap.Logs[0]
+			if entry.Result.Success || !entry.Result.Warning {
+				t.Fatalf("mismatched output should be a warning: %#v", entry.Result)
+			}
+			if entry.Result.Prompt == "" {
+				t.Fatalf("warning lost the prompt: %#v", entry.Result)
+			}
+			if entry.Result.Output != response {
+				t.Fatalf("warning output = %q, want %q", entry.Result.Output, response)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("probe did not finish with a warning log: %#v", snap)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

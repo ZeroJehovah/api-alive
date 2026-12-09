@@ -128,6 +128,9 @@ func TestRunnerChecksExpectedOutput(t *testing.T) {
 	if !res.Success {
 		t.Fatalf("result failed: %#v", res)
 	}
+	if res.Warning {
+		t.Fatalf("successful result must not carry a warning: %#v", res)
+	}
 }
 
 func TestRunnerFailsWhenExpectedOutputIsMissing(t *testing.T) {
@@ -149,6 +152,37 @@ func TestRunnerFailsWhenExpectedOutputIsMissing(t *testing.T) {
 	}
 	if !strings.Contains(res.Error, "expected output") {
 		t.Fatalf("error %q does not explain expected-output mismatch", res.Error)
+	}
+	if !res.Warning {
+		t.Fatalf("expected-output mismatch should be reported as a warning: %#v", res)
+	}
+	if res.Prompt != "Say OK." {
+		t.Fatalf("prompt = %q, want the actual prompt for review", res.Prompt)
+	}
+	if res.Output != "NO" {
+		t.Fatalf("output = %q, want the actual response for review", res.Output)
+	}
+}
+
+func TestRunnerDoesNotMarkTransportFailuresAsWarnings(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Models = []string{"a"}
+	r := Runner{
+		Config:         cfg,
+		commandBuilder: staticCommand("echo 'ERROR: 429 Too Many Requests'; exit 1"),
+		Prompts:        []PromptCase{{Input: "Say OK.", Expected: "OK"}},
+	}
+
+	ch, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := <-ch
+	if res.Success {
+		t.Fatalf("result succeeded unexpectedly: %#v", res)
+	}
+	if res.Warning {
+		t.Fatalf("transport failure must stay a hard failure: %#v", res)
 	}
 }
 

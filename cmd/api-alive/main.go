@@ -66,6 +66,10 @@ type stopProbeRequest struct {
 	Models []string `json:"models"`
 }
 
+type retryProbeRequest struct {
+	Model string `json:"model"`
+}
+
 type probeResponse struct {
 	Task   probeTask    `json:"task"`
 	Config alive.Config `json:"config,omitempty"`
@@ -191,6 +195,7 @@ func newServer(configPath string) *server {
 	s.mux.HandleFunc("/api/config", s.handleConfig)
 	s.mux.HandleFunc("/api/models", s.handleModels)
 	s.mux.HandleFunc("/api/probe", s.handleProbe)
+	s.mux.HandleFunc("/api/probe/retry", s.handleRetryProbe)
 	s.mux.HandleFunc("/api/probe/stop", s.handleStopProbe)
 	s.mux.HandleFunc("/api/probe/results/clear", s.handleClearProbeResults)
 	return s
@@ -407,6 +412,46 @@ func modelGroupsForModels(groups []alive.ModelGroup, models []string, defaultPro
 		selected = append(selected, alive.ModelGroup{Name: "Default", Provider: defaultProvider, Models: unmatched})
 	}
 	return selected
+}
+
+func (s *server) handleRetryProbe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req retryProbeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		writeError(w, http.StatusBadRequest, "select one model to retry")
+		return
+	}
+	cfg, err := s.loadConfig()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cfg.ApplyDefaults()
+	runnerCfg := probeRunnerConfig(cfg, []string{model})
+	if err := runnerCfg.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// A retry always runs exactly one attempt and never rewrites the stored
+	// per-model loop count.
+	task, runs, err := s.tasks.start([]string{model}, map[string]int{model: 1})
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	for _, run := range runs {
+		runner := alive.Runner{Config: singleModelRunnerConfig(runnerCfg, run.Model), Prompts: alive.DefaultPrompts}
+		go s.runProbeTask(run.Ctx, task.ID, run.ID, runner)
+	}
+	writeJSON(w, probeResponse{Task: task})
 }
 
 func (s *server) handleStopProbe(w http.ResponseWriter, r *http.Request) {
