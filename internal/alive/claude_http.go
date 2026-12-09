@@ -104,10 +104,10 @@ func claudeCodeRequest(baseURL, model, input string) ([]byte, map[string]string,
 	version := claudeTUIVersion()
 
 	template["model"] = model
-	updateClaudeBillingVersion(template, version)
-	if err := appendClaudePrompt(template, input); err != nil {
+	if err := applyClaudeProbeContext(template, input); err != nil {
 		return nil, nil, err
 	}
+	updateClaudeBillingVersion(template, version)
 	if err := updateClaudeMetadata(template, deviceID, sessionID); err != nil {
 		return nil, nil, err
 	}
@@ -149,20 +149,35 @@ func claudeMessagesEndpoint(baseURL string) string {
 	}
 }
 
-func appendClaudePrompt(template map[string]any, input string) error {
-	messages, ok := template["messages"].([]any)
-	if !ok || len(messages) == 0 {
-		return errors.New("Claude request template has no messages")
+func applyClaudeProbeContext(template map[string]any, input string) error {
+	system, ok := template["system"].([]any)
+	if !ok || len(system) == 0 {
+		return errors.New("Claude request template has no system blocks")
 	}
-	message, ok := messages[0].(map[string]any)
+	billing, ok := system[0].(map[string]any)
 	if !ok {
-		return errors.New("Claude request template first message is invalid")
+		return errors.New("Claude request template first system block is invalid")
 	}
-	content, ok := message["content"].([]any)
-	if !ok {
-		return errors.New("Claude request template first message has no content")
+	if !strings.HasPrefix(firstString(billing["text"]), "x-anthropic-billing-header: ") {
+		return errors.New("Claude request template first system block is not a billing header")
 	}
-	message["content"] = append(content, map[string]any{"type": "text", "text": input})
+	template["system"] = []any{
+		billing,
+		map[string]any{"type": "text", "text": probeInstruction},
+	}
+	template["messages"] = []any{
+		map[string]any{
+			"role": "user",
+			"content": []any{
+				map[string]any{"type": "text", "text": input},
+			},
+		},
+	}
+	// Probe requests must not expose the captured agent environment. Remove
+	// tool declarations even if a future template accidentally reintroduces
+	// them.
+	delete(template, "tools")
+	delete(template, "tool_choice")
 	return nil
 }
 

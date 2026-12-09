@@ -5,6 +5,11 @@ type PromptCase struct {
 	Expected string `json:"expected"`
 }
 
+// probeInstruction is shared by the Codex and Claude probe requests. It keeps
+// the replay focused on answering the short probe prompt instead of acting as
+// a local coding agent with skills, tools, or workspace context.
+const probeInstruction = "You are a model availability probe. Answer the user's request directly and concisely. Return only the final answer on a single line. Do not use tools, skills, or external files."
+
 var DefaultPrompts = []PromptCase{
 	{Input: "Sentiment: 'Great work today.' Label positive or negative.", Expected: "positive"},
 	{Input: "Sentiment: 'The app crashed again.' Label positive or negative.", Expected: "negative"},

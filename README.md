@@ -89,21 +89,21 @@ curl -H 'Authorization: Bearer <token>' http://<vps-ip>:8080/api/state
 
 ## 测活逻辑
 
-每个被选中的模型会按所属模型分组的 provider 选择测活方式。Codex 分组不启动 `codex`、`codex exec` 或 `codex app-server`，而是把一次真实 `codex-tui` 捕获到的 `/v1/responses` 请求作为模板，替换模型、当前提示语、认证信息和本次会话 ID 后直接发送：
+每个被选中的模型会按所属模型分组的 provider 选择测活方式。Codex 分组不启动 `codex`、`codex exec` 或 `codex app-server`，而是按真实 `codex-tui` 的 `/v1/responses` 请求形态发送测活专用请求：
 
 ```text
 POST <base_url>/v1/responses
 ```
 
-模板保留真实客户端的 developer instructions、AGENTS.md 上下文、工具定义、请求参数以及 `Originator`、`User-Agent`、turn metadata 等请求头，以减少与 `codex-tui` 实际调用之间的差异。`User-Agent` 中的 Codex 版本通过 `codex --version` 获取，并缓存到 `~/.cache/api-alive/codex-version.json`，同时记录 `updated_at`；缓存超过一天时重新获取，获取失败则沿用上一次缓存的版本。没有可用缓存且命令执行失败时回退到抓包时的 `0.163.0`。认证优先读取 `CODEX_AUTH_FILE`，否则读取 `$CODEX_HOME/auth.json` 或 `~/.codex/auth.json` 中的 `OPENAI_API_KEY` 或 `tokens.access_token`。
+测活请求只保留真实客户端的请求头、参数和会话元数据；developer 指令固定为简短的中立测活指令，每次只追加当前提示语，不携带本机 skills、AGENTS.md、工作区/环境上下文、工具定义或 agent 身份，避免模型把短提示当成 Codex 代理任务。`User-Agent` 中的 Codex 版本通过 `codex --version` 获取，并缓存到 `~/.cache/api-alive/codex-version.json`，同时记录 `updated_at`；缓存超过一天时重新获取，获取失败则沿用上一次缓存的版本。没有可用缓存且命令执行失败时回退到抓包时的 `0.163.0`。认证优先读取 `CODEX_AUTH_FILE`，否则读取 `$CODEX_HOME/auth.json` 或 `~/.codex/auth.json` 中的 `OPENAI_API_KEY` 或 `tokens.access_token`。
 
-Claude 分组不启动 `claude` 或 `claude --print`，而是把一次真实 Claude Code `2.1.301` 捕获到的请求作为模板：
+Claude 分组不启动 `claude` 或 `claude --print`，而是按真实 Claude Code `2.1.301` 的请求形态发送测活专用请求：
 
 ```text
 POST <base_url>/v1/messages?beta=true
 ```
 
-模板保留完整的 system 指令、CLAUDE.md/环境上下文、23 个工具定义、thinking/effort 等参数，以及 Claude Code 的 Stainless、Anthropic 和 session headers。每次请求会替换模型、提示语、会话 ID、设备 ID 和 Claude 版本。认证优先读取 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`，否则读取 `$CLAUDE_CONFIG_DIR/settings.json` 或 `~/.claude/settings.json` 的 `env`。设备 ID 从 `~/.claude.json` 的 `userID` 读取。Claude 版本通过 `claude --version` 获取并缓存到 `~/.cache/api-alive/claude-version.json`，刷新和失败回退规则与 Codex 相同。
+测活请求保留 Claude Code 的 Stainless、Anthropic 和 session headers 及 billing 头，但 system 指令同样使用简短的中立测活指令，不携带 CLAUDE.md、环境/工作区上下文或工具定义；每次请求会替换模型、提示语、会话 ID、设备 ID 和 Claude 版本。认证优先读取 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`，否则读取 `$CLAUDE_CONFIG_DIR/settings.json` 或 `~/.claude/settings.json` 的 `env`。设备 ID 从 `~/.claude.json` 的 `userID` 读取。Claude 版本通过 `claude --version` 获取并缓存到 `~/.cache/api-alive/claude-version.json`，刷新和失败回退规则与 Codex 相同。
 
 只有请求成功，并且输出中包含所选内置短提示语的预期答案时，测活才算成功。
 

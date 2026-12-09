@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func TestClaudeCodeRequestBuildsCapturedRequestShape(t *testing.T) {
+func TestClaudeCodeRequestBuildsProbeRequest(t *testing.T) {
 	setupClaudeTestHome(t)
 	body, headers, err := claudeCodeRequest("https://cpa.example", "vendor/claude-test", "Say OK.")
 	if err != nil {
@@ -22,6 +22,7 @@ func TestClaudeCodeRequestBuildsCapturedRequestShape(t *testing.T) {
 	var payload struct {
 		Model    string `json:"model"`
 		Messages []struct {
+			Role    string `json:"role"`
 			Content []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -41,18 +42,23 @@ func TestClaudeCodeRequestBuildsCapturedRequestShape(t *testing.T) {
 	if payload.Model != "vendor/claude-test" {
 		t.Fatalf("model = %q", payload.Model)
 	}
-	if len(payload.Messages) != 2 || len(payload.Messages[0].Content) < 4 {
+	if len(payload.Messages) != 1 || payload.Messages[0].Role != "user" || len(payload.Messages[0].Content) != 1 {
 		t.Fatalf("messages = %#v", payload.Messages)
 	}
-	last := payload.Messages[0].Content[len(payload.Messages[0].Content)-1]
+	last := payload.Messages[0].Content[0]
 	if last.Type != "text" || last.Text != "Say OK." {
 		t.Fatalf("last content = %#v", last)
 	}
-	if len(payload.Tools) != 23 {
-		t.Fatalf("tools = %d", len(payload.Tools))
+	if len(payload.Tools) != 0 {
+		t.Fatalf("probe request must not declare tools: %#v", payload.Tools)
 	}
-	if !strings.Contains(payload.System[0].Text, "cc_version=2.1.301.c3d;") {
-		t.Fatalf("billing header = %q", payload.System[0].Text)
+	if len(payload.System) != 2 || !strings.Contains(payload.System[0].Text, "cc_version=2.1.301.c3d;") || !strings.Contains(payload.System[1].Text, "model availability probe") {
+		t.Fatalf("system = %#v", payload.System)
+	}
+	for _, forbidden := range []string{"CLAUDE.md", "system-reminder", "Primary working directory", "decrypt-hongbao-id", "/home/ubuntu"} {
+		if strings.Contains(string(body), forbidden) {
+			t.Fatalf("probe request contains captured agent context %q", forbidden)
+		}
 	}
 	var userID struct {
 		DeviceID  string `json:"device_id"`

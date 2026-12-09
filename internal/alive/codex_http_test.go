@@ -13,15 +13,17 @@ import (
 	"time"
 )
 
-func TestCodexTUIRequestBuildsCapturedRequestShape(t *testing.T) {
+func TestCodexTUIRequestBuildsProbeRequest(t *testing.T) {
 	setupCodexTestHome(t)
 	body, headers, err := codexTUIRequest("https://cpa.example/v1", "vendor/gpt-test", "Say OK.")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var payload struct {
-		Model string `json:"model"`
-		Input []struct {
+		Model      string `json:"model"`
+		ToolChoice any    `json:"tool_choice"`
+		Tools      []any  `json:"tools"`
+		Input      []struct {
 			Type    string `json:"type"`
 			Role    string `json:"role"`
 			Content []struct {
@@ -36,12 +38,24 @@ func TestCodexTUIRequestBuildsCapturedRequestShape(t *testing.T) {
 	if payload.Model != "vendor/gpt-test" {
 		t.Fatalf("model = %q", payload.Model)
 	}
-	if len(payload.Input) < 7 {
-		t.Fatalf("input count = %d, want captured context plus the user turn", len(payload.Input))
+	if len(payload.Input) != 2 {
+		t.Fatalf("input count = %d, want probe instruction plus the user turn", len(payload.Input))
 	}
-	last := payload.Input[len(payload.Input)-1]
+	developer := payload.Input[0]
+	if developer.Type != "message" || developer.Role != "developer" || len(developer.Content) != 1 || !strings.Contains(developer.Content[0].Text, "model availability probe") {
+		t.Fatalf("developer input = %#v", developer)
+	}
+	last := payload.Input[1]
 	if last.Type != "message" || last.Role != "user" || len(last.Content) != 1 || last.Content[0].Text != "Say OK." {
 		t.Fatalf("last input = %#v", last)
+	}
+	if payload.Tools != nil || payload.ToolChoice != nil {
+		t.Fatalf("probe request must not declare tools: tools=%#v tool_choice=%#v", payload.Tools, payload.ToolChoice)
+	}
+	for _, forbidden := range []string{"skills_instructions", "AGENTS.md", "decrypt-hongbao-id", "additional_tools", "multi_agent", "/home/ubuntu"} {
+		if strings.Contains(string(body), forbidden) {
+			t.Fatalf("probe request contains captured agent context %q", forbidden)
+		}
 	}
 	for _, key := range []string{"Authorization", "X-Codex-Turn-Metadata", "X-Client-Request-Id", "Session-Id", "Thread-Id", "Originator"} {
 		if headers[key] == "" {

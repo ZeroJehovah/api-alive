@@ -147,18 +147,17 @@ func codexTUIRequest(baseURL, model, input string) ([]byte, map[string]string, e
 	}
 	template["model"] = model
 	template["prompt_cache_key"] = ids.SessionID
-	inputItems, _ := template["input"].([]any)
-	inputItems = append(inputItems, map[string]any{
-		"type": "message",
-		"id":   "msg_" + newUUIDv7(),
-		"role": "user",
-		"content": []any{map[string]any{
-			"type": "input_text",
-			"text": input,
-		}},
-	})
-	template["input"] = inputItems
-	metadata := codexTurnMetadata(template, ids, model)
+	template["input"] = []any{
+		codexProbeMessage("developer", probeInstruction),
+		codexProbeMessage("user", input),
+	}
+	// Probe requests must not expose the captured agent environment. Remove
+	// tool declarations and agent-context fields even if a future template
+	// accidentally reintroduces them.
+	delete(template, "tools")
+	delete(template, "tool_choice")
+	delete(template, "parallel_tool_calls")
+	metadata := codexTurnMetadata(ids, model)
 	template["client_metadata"] = codexClientMetadata(metadata, ids)
 	body, err := json.Marshal(template)
 	if err != nil {
@@ -179,6 +178,18 @@ func codexTUIRequest(baseURL, model, input string) ([]byte, map[string]string, e
 		"Thread-Id":                              ids.ThreadID,
 	}
 	return body, headers, nil
+}
+
+func codexProbeMessage(role, text string) map[string]any {
+	return map[string]any{
+		"type": "message",
+		"id":   "msg_" + newUUIDv7(),
+		"role": role,
+		"content": []any{map[string]any{
+			"type": "input_text",
+			"text": text,
+		}},
+	}
 }
 
 func codexTUIUserAgent() string {
@@ -302,13 +313,8 @@ func parseCLIVersion(output string) string {
 	return ""
 }
 
-func codexTurnMetadata(template map[string]any, ids codexTUIIDs, model string) string {
+func codexTurnMetadata(ids codexTUIIDs, model string) string {
 	metadata := map[string]any{}
-	if clientMetadata, ok := template["client_metadata"].(map[string]any); ok {
-		if encoded, ok := clientMetadata["x-codex-turn-metadata"].(string); ok {
-			_ = json.Unmarshal([]byte(encoded), &metadata)
-		}
-	}
 	metadata["installation_id"] = ids.InstallationID
 	metadata["session_id"] = ids.SessionID
 	metadata["thread_id"] = ids.ThreadID
