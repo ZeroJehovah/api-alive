@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -72,6 +74,7 @@ type probeResponse struct {
 type probeTask struct {
 	ID            int64           `json:"id"`
 	Revision      int64           `json:"revision"`
+	InstanceID    string          `json:"instance_id,omitempty"`
 	Running       bool            `json:"running"`
 	Models        []string        `json:"models"`
 	RunningModels []string        `json:"running_models"`
@@ -91,6 +94,7 @@ type probeLogEntry struct {
 
 type taskStore struct {
 	mu          sync.Mutex
+	instanceID  string
 	nextID      int64
 	nextRunID   int64
 	task        probeTask
@@ -180,7 +184,7 @@ func requestToken(r *http.Request) string {
 }
 
 func newServer(configPath string) *server {
-	s := &server{configPath: configPath, mux: http.NewServeMux(), tasks: &taskStore{}}
+	s := &server{configPath: configPath, mux: http.NewServeMux(), tasks: &taskStore{instanceID: newInstanceID()}}
 	s.mux.HandleFunc("/", s.handleIndex)
 	s.mux.HandleFunc("/api/state", s.handleState)
 	s.mux.HandleFunc("/api/events", s.handleEvents)
@@ -624,7 +628,7 @@ func (ts *taskStore) start(models []string, loopCounts map[string]int) (probeTas
 	ts.task.RunningModels = runningModelsInOrder(ts.task.Models, ts.runs)
 	ts.task.Running = len(ts.runs) > 0
 	ts.publishLocked()
-	return cloneTask(ts.task), runs, nil
+	return ts.taskLocked(), runs, nil
 }
 
 func (ts *taskStore) stopModels(models []string) (probeTask, error) {
@@ -633,7 +637,7 @@ func (ts *taskStore) stopModels(models []string) (probeTask, error) {
 	if len(ts.runs) == 0 {
 		ts.task.Running = false
 		ts.task.RunningModels = nil
-		return cloneTask(ts.task), errors.New("no probe task is running")
+		return ts.taskLocked(), errors.New("no probe task is running")
 	}
 	stopped := 0
 	now := time.Now().Format(time.RFC3339)
@@ -661,7 +665,7 @@ func (ts *taskStore) stopModels(models []string) (probeTask, error) {
 		stopped++
 	}
 	if stopped == 0 {
-		return cloneTask(ts.task), errors.New("none of the selected models are running")
+		return ts.taskLocked(), errors.New("none of the selected models are running")
 	}
 	ts.task.RunningModels = runningModelsInOrder(ts.task.Models, ts.runs)
 	ts.task.Running = len(ts.runs) > 0
@@ -671,14 +675,14 @@ func (ts *taskStore) stopModels(models []string) (probeTask, error) {
 		ts.runs = nil
 	}
 	ts.publishLocked()
-	return cloneTask(ts.task), nil
+	return ts.taskLocked(), nil
 }
 
 func (ts *taskStore) clearResults() probeTask {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	if len(ts.task.Results) == 0 {
-		return cloneTask(ts.task)
+		return ts.taskLocked()
 	}
 	running := make(map[string]struct{}, len(ts.task.RunningModels))
 	for _, model := range ts.task.RunningModels {
@@ -692,14 +696,14 @@ func (ts *taskStore) clearResults() probeTask {
 	}
 	ts.task.Results = kept
 	ts.publishLocked()
-	return cloneTask(ts.task)
+	return ts.taskLocked()
 }
 
 func (ts *taskStore) snapshot() probeTask {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	ts.reconcileRunningLocked()
-	return cloneTask(ts.task)
+	return ts.taskLocked()
 }
 
 func (ts *taskStore) subscribe() (<-chan probeTask, func()) {
@@ -711,7 +715,7 @@ func (ts *taskStore) subscribe() (<-chan probeTask, func()) {
 	}
 	ch := make(chan probeTask, 1)
 	ts.subscribers[ch] = struct{}{}
-	ch <- cloneTask(ts.task)
+	ch <- ts.taskLocked()
 	unsubscribe := func() {
 		ts.mu.Lock()
 		defer ts.mu.Unlock()
@@ -729,7 +733,7 @@ func (ts *taskStore) publishLocked() {
 	if len(ts.subscribers) == 0 {
 		return
 	}
-	snapshot := cloneTask(ts.task)
+	snapshot := ts.taskLocked()
 	for ch := range ts.subscribers {
 		select {
 		case ch <- snapshot:
@@ -980,6 +984,19 @@ func removeModelName(models []string, model string) []string {
 		}
 	}
 	return kept
+}
+
+func newInstanceID() string {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("boot-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buf[:])
+}
+
+func (ts *taskStore) taskLocked() probeTask {
+	ts.task.InstanceID = ts.instanceID
+	return cloneTask(ts.task)
 }
 
 func cloneTask(task probeTask) probeTask {

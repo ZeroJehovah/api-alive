@@ -600,13 +600,20 @@ const indexHTML = `<!doctype html>
   </main>
 
   <script>
-    const state = { config: null, task: {}, lastServerTask: {}, selected: new Set(), results: new Map(), running: false, runningModels: new Set(), logEntries: [], editing: false, draftGroups: [], draftModels: [], draftModelLoopCounts: {}, nextDraftGroupID: 1, dirtyLoopCounts: new Set(), editLockedModels: new Set(), collapsedGroups: new Set(), viewCollapsedBeforeEdit: new Set(), groupsCollapsedInitialized: false, dragModel: '', dragGroupID: '', dragExpandTimer: null, dragExpandGroupID: '', optimisticStarts: new Map(), optimisticStops: new Map(), localStopLogs: new Map(), optimisticClearedResults: new Map(), nextLocalActionID: 1, lastServerRevision: 0, successNotificationsPrimed: false, notifiedSuccessLogKeys: new Set(), failureFaviconPrimed: false, backgroundSuccessFavicon: false, backgroundFailedFavicon: false, handledFailureFaviconKey: '', faviconStatus: '', modelTableMode: '', modelRowOrder: [] };
+    const state = { config: null, task: {}, lastServerTask: {}, selected: new Set(), results: new Map(), running: false, runningModels: new Set(), logEntries: [], editing: false, draftGroups: [], draftModels: [], draftModelLoopCounts: {}, nextDraftGroupID: 1, dirtyLoopCounts: new Set(), editLockedModels: new Set(), collapsedGroups: new Set(), viewCollapsedBeforeEdit: new Set(), groupsCollapsedInitialized: false, dragModel: '', dragGroupID: '', dragExpandTimer: null, dragExpandGroupID: '', optimisticStarts: new Map(), optimisticStops: new Map(), localStopLogs: new Map(), optimisticClearedResults: new Map(), nextLocalActionID: 1, lastServerRevision: 0, serverInstanceID: '', pendingRestartNotice: false, successNotificationsPrimed: false, notifiedSuccessLogKeys: new Set(), failureFaviconPrimed: false, backgroundSuccessFavicon: false, backgroundFailedFavicon: false, handledFailureFaviconKey: '', faviconStatus: '', modelTableMode: '', modelRowOrder: [] };
     const maxLogEntries = 100;
     const idlePollMS = 60000;
     const runningPollMS = 5000;
+    const offlinePollMS = 5000;
     const localTrustWindowMS = 12000;
+    const readTimeoutMS = 10000;
+    const writeTimeoutMS = 20000;
+    const streamRetryInitialMS = 1000;
+    const streamRetryMaxMS = 30000;
     let pollTimer = null;
     let taskEventSource = null;
+    let streamRetryTimer = null;
+    let streamRetryDelayMS = streamRetryInitialMS;
     const faviconColors = {
       idle: { fill: '#94a3b8', highlight: '#cbd5e1' },
       running: { fill: '#2563eb', highlight: '#93c5fd' },
@@ -919,17 +926,30 @@ const indexHTML = `<!doctype html>
     function taskResultFor(task, model) {
       return (task?.results || []).find(res => res.model === model) || null;
     }
+    function resyncState() {
+      return pollState().catch(err => setMessage(err.message));
+    }
     function schedulePoll() {
       clearTimeout(pollTimer);
-      pollTimer = setTimeout(() => pollState().catch(err => {
-        setMessage(err.message);
-        schedulePoll();
-      }), state.running || hasLocalTrust() ? runningPollMS : idlePollMS);
+      const delay = state.running || hasLocalTrust() ? runningPollMS : (taskEventSource ? idlePollMS : offlinePollMS);
+      pollTimer = setTimeout(resyncState, delay);
+    }
+    function scheduleStreamReconnect() {
+      if (streamRetryTimer || !state.config) return;
+      const delay = streamRetryDelayMS;
+      streamRetryDelayMS = Math.min(streamRetryDelayMS * 2, streamRetryMaxMS);
+      streamRetryTimer = setTimeout(() => {
+        streamRetryTimer = null;
+        connectTaskStream();
+      }, delay);
     }
     function connectTaskStream() {
       if (taskEventSource || !state.config || !('EventSource' in window)) return;
-      taskEventSource = new EventSource('/api/events?token=' + encodeURIComponent(accessToken()));
-      taskEventSource.onmessage = event => {
+      clearTimeout(streamRetryTimer);
+      streamRetryTimer = null;
+      const source = new EventSource('/api/events?token=' + encodeURIComponent(accessToken()));
+      taskEventSource = source;
+      source.onmessage = event => {
         if (!event.data) return;
         try {
           acceptServerTask(JSON.parse(event.data) || {});
@@ -937,11 +957,22 @@ const indexHTML = `<!doctype html>
           console.warn('task stream parse failed', err);
         }
       };
-      taskEventSource.onerror = () => {
-        if (taskEventSource?.readyState === EventSource.CLOSED) taskEventSource = null;
+      source.onopen = () => {
+        if (taskEventSource !== source) return;
+        streamRetryDelayMS = streamRetryInitialMS;
+        resyncState();
+      };
+      source.onerror = () => {
+        if (taskEventSource !== source) return;
+        if (source.readyState !== EventSource.CLOSED) return;
+        taskEventSource = null;
+        source.close();
+        scheduleStreamReconnect();
       };
     }
     function closeTaskStream() {
+      clearTimeout(streamRetryTimer);
+      streamRetryTimer = null;
       if (!taskEventSource) return;
       taskEventSource.close();
       taskEventSource = null;
@@ -1817,13 +1848,31 @@ const indexHTML = `<!doctype html>
       connectTaskStream();
       schedulePoll();
     }
+    function adoptServerInstance(instanceID) {
+      const restarted = !!state.serverInstanceID;
+      state.serverInstanceID = instanceID;
+      state.lastServerRevision = 0;
+      state.lastServerTask = {};
+      state.optimisticStarts.clear();
+      state.optimisticStops.clear();
+      state.localStopLogs.clear();
+      state.optimisticClearedResults.clear();
+      state.dirtyLoopCounts.clear();
+      state.handledFailureFaviconKey = '';
+      state.failureFaviconPrimed = false;
+      state.backgroundFailedFavicon = false;
+      state.backgroundSuccessFavicon = false;
+      if (restarted) state.pendingRestartNotice = true;
+    }
     function acceptServerTask(task) {
+      const instanceID = String(task?.instance_id || '');
+      if (instanceID && instanceID !== state.serverInstanceID) adoptServerInstance(instanceID);
       const revision = Number(task?.revision || 0);
       if (revision < state.lastServerRevision) {
         applyTask(clientTaskCopy(state.lastServerTask));
         return false;
       }
-      if (revision) state.lastServerRevision = revision;
+      if (revision > state.lastServerRevision) state.lastServerRevision = revision;
       state.lastServerTask = clientTaskCopy(task || {});
       applyTask(task || {});
       return true;
@@ -1869,29 +1918,49 @@ const indexHTML = `<!doctype html>
       $('configPath').textContent = data.config_path || 'config.json';
       fillForm(state.config);
       acceptServerTask(data.task || {});
-      if (state.running) setMessage('Running ' + state.runningModels.size + ' model(s)...');
+      if (state.pendingRestartNotice) {
+        state.pendingRestartNotice = false;
+        setMessage('Backend restarted; state reloaded.');
+      } else if (state.running) setMessage('Running ' + state.runningModels.size + ' model(s)...');
       else if (state.optimisticStops.size > 0) setMessage('Stopping ' + state.optimisticStops.size + ' model(s)...');
       else if (state.task?.id && state.task.error) setMessage('Last task failed: ' + state.task.error);
       else if (state.task?.id && state.task.finished_at) setMessage('Last task finished. ' + state.config.models.length + ' configured model(s)');
       else setMessage(state.config.models.length + ' configured model(s)');
       schedulePoll();
     }
-    async function request(path, options = {}) {
+    async function request(path, options = {}, timeoutMS = writeTimeoutMS) {
       const headers = new Headers(options.headers || {});
       headers.set('Content-Type', 'application/json');
       const token = accessToken();
       if (token) headers.set('Authorization', 'Bearer ' + token);
-      const res = await fetch(path, { ...options, headers });
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMS);
+      let res;
+      try {
+        res = await fetch(path, { ...options, headers, signal: controller.signal });
+      } catch (err) {
+        if (err?.name === 'AbortError') throw new Error('Backend did not respond within ' + Math.round(timeoutMS / 1000) + 's.');
+        throw new Error('Backend unreachable: ' + (err?.message || 'network error'));
+      } finally {
+        clearTimeout(timer);
+      }
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) throw new Error('Access token rejected; open the page with the current token link.');
       if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
       return data;
     }
     async function loadState() {
       setMessage('Loading...');
       state.groupsCollapsedInitialized = false;
-      applyServerState(await request('/api/state'));
+      applyServerState(await request('/api/state', {}, readTimeoutMS));
     }
-    async function pollState() { applyServerState(await request('/api/state')); }
+    async function pollState() {
+      try {
+        applyServerState(await request('/api/state', {}, readTimeoutMS));
+      } finally {
+        schedulePoll();
+      }
+    }
     function initializeCollapsedGroups() {
       if (state.groupsCollapsedInitialized || state.editing) return;
       state.collapsedGroups = new Set(configGroups(state.config).map((group, index) => groupKey(index, group)));
@@ -2291,6 +2360,11 @@ const indexHTML = `<!doctype html>
     document.addEventListener('visibilitychange', handlePageAttentionChange);
     window.addEventListener('focus', handlePageAttentionChange);
     window.addEventListener('blur', handlePageAttentionChange);
+    window.addEventListener('online', resyncState);
+    window.addEventListener('focus', resyncState);
+    document.addEventListener('visibilitychange', () => {
+      if (isPageForeground()) resyncState();
+    });
     window.addEventListener('beforeunload', closeTaskStream);
     renderLog();
     renderRunningModels();

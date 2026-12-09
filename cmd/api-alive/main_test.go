@@ -126,7 +126,7 @@ func TestIndexHTMLContainsModelOrderAndStandaloneLogPanel(t *testing.T) {
 		`async function startProbe`,
 		`localTrustWindowMS = 12000`,
 		`function hasLocalTrust`,
-		`state.running || hasLocalTrust() ? runningPollMS : idlePollMS`,
+		`state.running || hasLocalTrust() ? runningPollMS : (taskEventSource ? idlePollMS : offlinePollMS)`,
 		`optimisticStarts: new Map()`,
 		`optimisticStops: new Map()`,
 		`localStopLogs: new Map()`,
@@ -326,6 +326,74 @@ func TestIndexHTMLContainsModelOrderAndStandaloneLogPanel(t *testing.T) {
 		if !strings.Contains(indexHTML, want) {
 			t.Fatalf("indexHTML missing %q", want)
 		}
+	}
+}
+
+func TestIndexHTMLRecoversAfterBackendRestart(t *testing.T) {
+	for _, want := range []string{
+		`serverInstanceID: ''`,
+		`function adoptServerInstance`,
+		`const instanceID = String(task?.instance_id || '');`,
+		`state.lastServerRevision = 0;`,
+		`state.optimisticStarts.clear();`,
+		`Backend restarted; state reloaded.`,
+		`const readTimeoutMS = 10000;`,
+		`const offlinePollMS = 5000;`,
+		`function scheduleStreamReconnect`,
+		`const controller = new AbortController();`,
+		`window.addEventListener('online', resyncState);`,
+		`if (isPageForeground()) resyncState();`,
+		`if (res.status === 401) throw new Error('Access token rejected; open the page with the current token link.');`,
+	} {
+		if !strings.Contains(indexHTML, want) {
+			t.Fatalf("indexHTML missing restart recovery behavior %q", want)
+		}
+	}
+	if strings.Contains(indexHTML, `if (revision) state.lastServerRevision = revision;`) {
+		t.Fatal("revision watermark must be instance scoped, not unconditional")
+	}
+}
+
+func TestProbeTaskCarriesPerProcessInstanceID(t *testing.T) {
+	dir := t.TempDir()
+	first := newServer(filepath.Join(dir, "first.json"))
+	second := newServer(filepath.Join(dir, "second.json"))
+	if first.tasks.instanceID == "" || second.tasks.instanceID == "" {
+		t.Fatalf("instance ids must be set: %q %q", first.tasks.instanceID, second.tasks.instanceID)
+	}
+	if first.tasks.instanceID == second.tasks.instanceID {
+		t.Fatalf("instance id must differ per process: %q", first.tasks.instanceID)
+	}
+
+	updates, unsubscribe := first.tasks.subscribe()
+	defer unsubscribe()
+	if initial := readTaskUpdate(t, updates); initial.InstanceID != first.tasks.instanceID {
+		t.Fatalf("initial update instance id = %q, want %q", initial.InstanceID, first.tasks.instanceID)
+	}
+
+	task, runs, err := first.tasks.start([]string{"model-a"}, map[string]int{"model-a": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.InstanceID != first.tasks.instanceID {
+		t.Fatalf("started instance id = %q", task.InstanceID)
+	}
+	if started := readTaskUpdate(t, updates); started.InstanceID != first.tasks.instanceID {
+		t.Fatalf("started update instance id = %q", started.InstanceID)
+	}
+	body, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"instance_id":"`+first.tasks.instanceID+`"`) {
+		t.Fatalf("task JSON missing instance_id: %s", body)
+	}
+	first.tasks.stopModels([]string{"model-a"})
+	first.tasks.finishRun(task.ID, runIDByModel(t, runs, "model-a"), "model-a")
+
+	restarted := second.tasks.snapshot()
+	if restarted.InstanceID != second.tasks.instanceID || restarted.Revision != 0 {
+		t.Fatalf("restarted task = %#v", restarted)
 	}
 }
 
