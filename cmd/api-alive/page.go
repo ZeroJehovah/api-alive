@@ -1036,7 +1036,8 @@ const indexHTML = `<!doctype html>
         const seconds = Math.round((res.duration_ms || 0) / 1000);
         const time = displayDateTime(entry.time);
         const errorText = res.success ? '' : (res.error || 'unknown error');
-        const detail = warning ? ' title="' + escapeText(logDetailTitle(res)) + '"' : '';
+        const detailText = warning ? logDetailTitle(res) : errorText;
+        const detail = warning ? ' title="' + escapeText(detailText) + '"' : '';
         const retry = canRetryLogEntry(entry, latest)
           ? '<button type="button" class="secondary log-retry" data-retry-log="' + escapeText(res.model) + '" title="Retry this model once">Retry</button>'
           : '';
@@ -1046,7 +1047,7 @@ const indexHTML = `<!doctype html>
           '<td class="log-model">' + escapeText(res.model) + '</td>' +
           '<td>' + escapeText(displayAttemptProgress(entry)) + '</td>' +
           '<td>' + escapeText(seconds) + '</td>' +
-          '<td class="log-error' + (warning ? ' warn' : '') + '" title="' + escapeText(errorText) + '">' + escapeText(errorText) + '</td>' +
+          '<td class="log-error' + (warning ? ' warn' : '') + '" title="' + escapeText(detailText) + '">' + escapeText(errorText) + '</td>' +
           '<td class="log-action">' + retry + '</td></tr>';
       }).join('');
     }

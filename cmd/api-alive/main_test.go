@@ -25,7 +25,8 @@ func TestIndexHTMLContainsModelOrderAndStandaloneLogPanel(t *testing.T) {
 		`text-overflow: ellipsis`,
 		`.log-status-col { width: 112px; }`,
 		`.log-model-col { width: 30ch; }`,
-		`<td class="log-error' + (warning ? ' warn' : '') + '" title="' + escapeText(errorText) + '">`,
+		`<td class="log-error' + (warning ? ' warn' : '') + '" title="' + escapeText(detailText) + '">`,
+		`const detailText = warning ? logDetailTitle(res) : errorText;`,
 		`<th>Time</th><th>Status</th><th>Model</th><th>Try</th><th>Seconds</th><th>Error</th><th class="log-action"></th>`,
 		`<col class="log-action-col">`,
 		`function isWarningResult`,
@@ -1238,6 +1239,64 @@ func TestRetryProbeStartsSingleAttemptWithoutRewritingConfig(t *testing.T) {
 		t.Fatalf("empty retry status = %d, want 400; body = %q", rec.Code, rec.Body.String())
 	}
 	srv.tasks.stopModels([]string{"model-a"})
+}
+
+func TestRetryProbeRunsExactlyOneAttempt(t *testing.T) {
+	dir := t.TempDir()
+	codexHome := filepath.Join(dir, "codex-home")
+	if err := os.MkdirAll(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	authPath := filepath.Join(codexHome, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"OPENAI_API_KEY":"test-key"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "installation_id"), []byte("test-installation"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("CODEX_AUTH_FILE", authPath)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"mismatch-value\"}]}]}}\n\n"))
+	}))
+	defer upstream.Close()
+	configPath := filepath.Join(dir, "config.json")
+	cfg := alive.DefaultConfig()
+	cfg.Models = []string{"model-a"}
+	cfg.ModelLoopCounts = map[string]int{"model-a": 5}
+	cfg.BaseURL = upstream.URL
+	cfg.TimeoutSeconds = 5
+	cfg.BatchMinIntervalSeconds = 0
+	if err := alive.SaveConfig(configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv := newServer(configPath)
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/probe/retry", strings.NewReader(`{"model":"model-a"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry status = %d, body = %q", rec.Code, rec.Body.String())
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		snap := srv.tasks.snapshot()
+		if !snap.Running {
+			if len(snap.Logs) != 1 {
+				t.Fatalf("retry produced %d log entries, want exactly one attempt: %#v", len(snap.Logs), snap.Logs)
+			}
+			if got := snap.Logs[0].Result.Attempts; got != 1 {
+				t.Fatalf("retry attempts = %d, want 1", got)
+			}
+			if !snap.Logs[0].Result.Warning {
+				t.Fatalf("retry mismatch should be a warning: %#v", snap.Logs[0].Result)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("retry did not finish: %#v", snap)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func TestProbeTaskKeepsWarningFlagOnExpectedOutputMismatch(t *testing.T) {

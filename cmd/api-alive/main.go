@@ -436,6 +436,9 @@ func (s *server) handleRetryProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg.ApplyDefaults()
 	runnerCfg := probeRunnerConfig(cfg, []string{model})
+	// A retry always runs exactly one attempt even when the model is configured
+	// with more retries.
+	runnerCfg.ModelLoopCounts = map[string]int{model: 1}
 	if err := runnerCfg.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
