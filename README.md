@@ -105,7 +105,7 @@ POST <base_url>/v1/messages?beta=true
 
 测活请求保留 Claude Code 的 Stainless、Anthropic 和 session headers 及 billing 头，但 system 指令同样使用简短的中立测活指令，不携带 CLAUDE.md、环境/工作区上下文或工具定义；每次请求会替换模型、提示语、会话 ID、设备 ID 和 Claude 版本。认证优先读取 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`，否则读取 `$CLAUDE_CONFIG_DIR/settings.json` 或 `~/.claude/settings.json` 的 `env`。设备 ID 从 `~/.claude.json` 的 `userID` 读取。Claude 版本通过 `claude --version` 获取并缓存到 `~/.cache/api-alive/claude-version.json`，刷新和失败回退规则与 Codex 相同。
 
-只有请求成功，并且输出中包含所选内置短提示语的预期答案时，测活才算成功。
+只有请求成功，并且输出中包含所选内置短提示语的预期答案时，测活才算成功。预期答案匹配忽略大小写，例如预期 `missing` 时，响应 `Missing. HTTP 404 means “Not Found.”` 应判定为成功。
 
 失败包括 HTTP/SSE 错误、超时和输出不符合预期。直接 HTTP 请求不经过 Codex 或 Claude 客户端自身的重试配置；首个非 2xx 响应或 SSE 错误会立即写入测活结果并推送到页面，不必等到超时。若上游不返回错误也不结束响应，超时信息仍会保留首条及最后一条已收到的上游错误。
 

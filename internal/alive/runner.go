@@ -305,19 +305,8 @@ func lastOutputLine(output string) string {
 }
 
 func outputContainsExpected(output, expected string) bool {
-	output = strings.TrimSpace(output)
-	expected = strings.TrimSpace(expected)
-	if expected == "" {
-		return true
-	}
-	if output == expected {
-		return true
-	}
-	for _, line := range strings.Split(output, "\n") {
-		if strings.TrimSpace(line) == expected {
-			return true
-		}
-	}
+	output = strings.ToLower(strings.TrimSpace(output))
+	expected = strings.ToLower(strings.TrimSpace(expected))
 	return strings.Contains(output, expected)
 }
 

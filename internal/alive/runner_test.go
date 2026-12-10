@@ -133,6 +133,62 @@ func TestRunnerChecksExpectedOutput(t *testing.T) {
 	}
 }
 
+func TestRunnerAcceptsExpectedOutputIgnoringCase(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Models = []string{"a"}
+	cfg.ModelLoopCounts = map[string]int{"a": 3}
+	r := Runner{
+		Config:         cfg,
+		commandBuilder: staticCommand("echo 'Missing. HTTP 404 means “Not Found.”'"),
+		Prompts:        []PromptCase{{Input: "HTTP status 404 means found or missing?", Expected: "missing"}},
+		attemptSpacing: testAttemptSpacing,
+	}
+
+	ch, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := <-ch
+	if !res.Success || res.Warning || res.Error != "" {
+		t.Fatalf("case-only difference must be a success without warnings: %#v", res)
+	}
+	if res.Attempts != 1 || len(res.AttemptResults) != 1 {
+		t.Fatalf("successful match should stop after the first attempt: %#v", res)
+	}
+	if res.Output != "Missing. HTTP 404 means “Not Found.”" {
+		t.Fatalf("output = %q, want the original response preserved", res.Output)
+	}
+}
+
+func TestOutputContainsExpected(t *testing.T) {
+	tests := []struct {
+		name     string
+		output   string
+		expected string
+		want     bool
+	}{
+		{name: "exact", output: "missing", expected: "missing", want: true},
+		{name: "capitalized response", output: "Missing", expected: "missing", want: true},
+		{name: "uppercase response", output: "MISSING", expected: "missing", want: true},
+		{name: "uppercase expected", output: "missing", expected: "MISSING", want: true},
+		{name: "mixed case substring", output: "The answer is MiSsInG.", expected: "mIsSiNg", want: true},
+		{name: "multiline with whitespace", output: "Result:\n  MISSING.\n", expected: " missing \n", want: true},
+		{name: "numeric substring", output: "Level 2 (H2).", expected: "2", want: true},
+		{name: "missing keyword", output: "Found", expected: "missing", want: false},
+		{name: "partial keyword", output: "Miss", expected: "missing", want: false},
+		{name: "empty response", expected: "missing", want: false},
+		{name: "empty expected", output: "anything", want: true},
+		{name: "whitespace expected", expected: " \n\t", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := outputContainsExpected(tt.output, tt.expected); got != tt.want {
+				t.Fatalf("outputContainsExpected(%q, %q) = %t, want %t", tt.output, tt.expected, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestRunnerFailsWhenExpectedOutputIsMissing(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Models = []string{"a"}
