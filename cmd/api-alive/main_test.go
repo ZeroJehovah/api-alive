@@ -483,7 +483,7 @@ func TestStateCreatesDefaultConfig(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil {
 		t.Fatal(err)
 	}
-	if state.Config.BaseURL != "https://cpa.aiof.top" {
+	if state.Config.BaseURL != "https://cpa-kr.aiof.top" {
 		t.Fatalf("base URL = %q", state.Config.BaseURL)
 	}
 	if bytes.Contains(rec.Body.Bytes(), []byte(`"provider"`)) {

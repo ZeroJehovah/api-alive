@@ -81,7 +81,7 @@ curl -H 'Authorization: Bearer <token>' http://<vps-ip>:8080/api/state
 - `model_groups`：模型分组；每个分组通过 `provider` 指定使用 `codex` 或 `claude`，Run selected 可以跨 provider 分组并行测活。
 - `model_loop_counts`：每个模型的最大尝试次数；新增模型默认是 1，可在 Models 面板修改；任一尝试成功后立即停止该模型后续尝试。
 - `timeout_seconds`：单次尝试的超时时间。
-- `base_url`：Codex 和 Claude 共用的 API 基础地址；Codex 请求 `/v1/responses`，Claude 请求 `/v1/messages?beta=true`。默认值为 `https://cpa.aiof.top`。
+- `base_url`：Codex 和 Claude 共用的 API 基础地址；Codex 请求 `/v1/responses`，Claude 请求 `/v1/messages?beta=true`。默认值为 `https://cpa-kr.aiof.top`。
 - `batch_min_interval_seconds`：同一模型测试次数大于 1 时，该模型两次请求开始时间之间的最小间隔秒数。例如设为 `5`，前一次请求 2 秒后返回，下一次会再等待 3 秒；多个模型各自独立计时，测试次数为 1 的模型不等待。默认值为 `5`，设为 `0` 可关闭。
 - `listen_addr`：Web 服务监听地址。
 - `max_output_chars`：单个测活结果最多返回的输出字符数。

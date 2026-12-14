@@ -34,7 +34,7 @@ type ModelGroup struct {
 const (
 	ProviderCodex                  = "codex"
 	ProviderClaude                 = "claude"
-	defaultBaseURL                 = "https://cpa.aiof.top"
+	defaultBaseURL                 = "https://cpa-kr.aiof.top"
 	defaultBatchMinIntervalSeconds = 5
 )
 
